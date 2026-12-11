@@ -227,6 +227,16 @@ Postgres MCP Pro supports multiple *access modes* to give you control over the o
 
 To use restricted mode, replace `--access-mode=unrestricted` with `--access-mode=restricted` in the configuration examples above.
 
+In restricted mode, `EXPLAIN ANALYZE` is accepted for `SELECT` statements only. The query really runs, inside the read-only transaction and the time limit.
+
+Restricted mode calls only a fixed list of built-in functions, so your database's own functions are refused. To allow some of them, add `--restricted-allow-functions` with comma-separated name patterns (`*` and `?` are wildcards):
+
+```
+--access-mode=restricted --restricted-allow-functions='fn_*'
+```
+
+A function that matches a pattern runs only if the catalog shows that every function of that name is `STABLE` or `IMMUTABLE`, written in `sql` or `plpgsql`, not `SECURITY DEFINER`, and outside the system schemas. The read-only transaction still applies, so a function that tries to write fails. Volatility is declared by the function's author: a function marked `STABLE` that has effects outside the database is not detected. Use this option on development and staging databases, together with a read-only database role.
+
 
 #### Other MCP Clients
 

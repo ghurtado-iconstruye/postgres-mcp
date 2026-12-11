@@ -213,14 +213,57 @@ async def test_explain_plan(safe_driver, mock_sql_driver):
 
 
 @pytest.mark.asyncio
-async def test_explain_analyze_blocked(safe_driver):
-    """Test that EXPLAIN ANALYZE is blocked"""
-    query = """
-    EXPLAIN ANALYZE
-    SELECT id, name FROM users
-    """
+@pytest.mark.parametrize(
+    "query",
+    [
+        "EXPLAIN ANALYZE SELECT id, name FROM users",
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id, name FROM users WHERE age > 30",
+        "EXPLAIN (ANALYZE true) SELECT count(*) FROM users",
+        "EXPLAIN (ANALYZE) WITH recent AS (SELECT id FROM users) SELECT count(*) FROM recent",
+        "EXPLAIN (ANALYZE) SELECT id FROM users UNION ALL SELECT id FROM accounts",
+    ],
+)
+async def test_explain_analyze_select_allowed(safe_driver, mock_sql_driver, query):
+    """EXPLAIN ANALYZE of a read-only SELECT runs, inside the read-only transaction"""
+    await safe_driver.execute_query(query)
+    mock_sql_driver.execute_query.assert_awaited_once_with("/* crystaldba */ " + query, params=None, force_readonly=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "EXPLAIN ANALYZE DELETE FROM users",
+        "EXPLAIN ANALYZE UPDATE users SET name = 'x'",
+        "EXPLAIN ANALYZE INSERT INTO users (id) VALUES (1)",
+        "EXPLAIN (ANALYZE) WITH gone AS (DELETE FROM users RETURNING id) SELECT count(*) FROM gone",
+        "EXPLAIN ANALYZE SELECT id INTO copied_users FROM users",
+        "EXPLAIN ANALYZE CREATE TABLE copied_users AS SELECT id FROM users",
+        "EXPLAIN ANALYZE EXECUTE prepared_statement",
+        "EXPLAIN ANALYZE SELECT id FROM users FOR UPDATE",
+        "EXPLAIN ANALYZE SELECT pg_terminate_backend(1)",
+        "EXPLAIN (ANALYZE false, ANALYZE) DELETE FROM users",
+    ],
+)
+async def test_explain_analyze_of_non_read_only_statement_blocked(safe_driver, mock_sql_driver, query):
+    """EXPLAIN ANALYZE executes its statement, so anything that is not a plain read is refused"""
     with pytest.raises(ValueError, match="Error validating query"):
         await safe_driver.execute_query(query)
+    mock_sql_driver.execute_query.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "EXPLAIN ANALYZE VALUES (1)",
+        "EXPLAIN (ANALYZE maybe) SELECT id FROM users",
+    ],
+)
+async def test_explain_analyze_edge_forms(safe_driver, mock_sql_driver, query):
+    """Forms that only read are accepted; an option value Postgres would reject is left to Postgres"""
+    await safe_driver.execute_query(query)
+    mock_sql_driver.execute_query.assert_awaited_once()
 
 
 @pytest.mark.asyncio

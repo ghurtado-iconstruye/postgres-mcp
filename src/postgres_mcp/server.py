@@ -36,6 +36,7 @@ from .sql import SafeSqlDriver
 from .sql import SqlDriver
 from .sql import check_hypopg_installation_status
 from .sql import obfuscate_password
+from .sql.safe_sql import parse_allowed_function_patterns
 from .top_queries import TopQueriesCalc
 
 # Initialize FastMCP with default settings
@@ -60,6 +61,7 @@ class AccessMode(str, Enum):
 # Global variables
 db_connection = DbConnPool()
 current_access_mode = AccessMode.UNRESTRICTED
+restricted_allowed_function_patterns: list[str] = []
 shutdown_in_progress = False
 
 
@@ -69,7 +71,11 @@ async def get_sql_driver() -> Union[SqlDriver, SafeSqlDriver]:
 
     if current_access_mode == AccessMode.RESTRICTED:
         logger.debug("Using SafeSqlDriver with restrictions (RESTRICTED mode)")
-        return SafeSqlDriver(sql_driver=base_driver, timeout=30)  # 30 second timeout
+        return SafeSqlDriver(
+            sql_driver=base_driver,
+            timeout=30,  # 30 second timeout
+            allowed_function_patterns=restricted_allowed_function_patterns,
+        )
     else:
         logger.debug("Using unrestricted SqlDriver (UNRESTRICTED mode)")
         return base_driver
@@ -572,6 +578,17 @@ async def main():
         help="Set SQL access mode: unrestricted (unrestricted) or restricted (read-only with protections)",
     )
     parser.add_argument(
+        "--restricted-allow-functions",
+        type=parse_allowed_function_patterns,
+        action="extend",
+        default=[],
+        metavar="PATTERNS",
+        help="Comma-separated name patterns (* and ? are wildcards, for example 'fn_*') of the database's own functions "
+        "that restricted mode may call. A matching function runs only if the catalog shows that every function of that "
+        "name is STABLE or IMMUTABLE, written in sql or plpgsql, not SECURITY DEFINER and outside the system schemas. "
+        "Off by default. Volatility is declared by the function's author and is not proof that it has no side effects.",
+    )
+    parser.add_argument(
         "--transport",
         type=str,
         choices=["stdio", "sse", "streamable-http"],
@@ -618,6 +635,16 @@ async def main():
     # Store the access mode in the global variable
     global current_access_mode
     current_access_mode = AccessMode(args.access_mode)
+
+    global restricted_allowed_function_patterns
+    restricted_allowed_function_patterns = list(args.restricted_allow_functions)
+    if restricted_allowed_function_patterns and current_access_mode == AccessMode.RESTRICTED:
+        logger.warning(
+            "Restricted mode will call database functions matching %s when the catalog marks them read-only",
+            ", ".join(restricted_allowed_function_patterns),
+        )
+    elif restricted_allowed_function_patterns:
+        logger.warning("--restricted-allow-functions has no effect outside restricted mode")
 
     # Add the query tool with a description and annotations appropriate to the access mode
     if current_access_mode == AccessMode.UNRESTRICTED:
