@@ -153,6 +153,7 @@ Operators trust this server with their database, so protecting what goes into it
 - `SAFE-3` **Allowlist, not denylist.** Statement types, syntax node types, functions and extensions are permitted only if listed. Anything unknown is rejected. SQL that fails to parse is rejected.
 - `SAFE-4` **No escape from the transaction.** Statements that end or alter the transaction (`COMMIT`, `ROLLBACK`, `BEGIN`, `SET TRANSACTION`, and anything with the same effect) are rejected.
 - `SAFE-5` **Functions.** A function is added to the allowlist only if it cannot write, cannot execute SQL supplied as a string, cannot read or write the database host's file system, cannot open network connections, and cannot change the state of the session or of the database server. The one exception is the `hypopg` functions, which the tuning tools need and which alter only session-local hypothetical indexes. The pull request states why each added function meets this bar and adds a test.
+- `SAFE-14` **Operator-allowed functions.** With `--restricted-allow-functions`, off by default, the operator names patterns for the database's own functions. A matching function is called only if the catalog shows that every function of that name is `STABLE` or `IMMUTABLE`, written in `sql` or `plpgsql`, not `SECURITY DEFINER`, and outside the system schemas; an unknown name or a failed lookup is rejected. `SAFE-1` still rests on the read-only transaction (`SAFE-2`). Volatility is the author's declaration, so the bar of `SAFE-5` is not proven for these functions: the operator accepts that by naming them.
 - `SAFE-13` **Parser agreement.** The database must read a statement the same way the validator did. Every connection has `standard_conforming_strings` forced on, and restricted mode refuses to run on a connection that does not report it on.
 - `SAFE-6` **Bounded execution.** Restricted-mode statements are subject to a time limit (30 seconds today).
 - `SAFE-7` **All tools, same driver.** Every tool obtains its database access through the mode-aware driver. No tool opens its own path to the database that skips restricted-mode checks.
@@ -250,7 +251,7 @@ postgres-mcp [DATABASE_URL] [--access-mode MODE] [--transport TRANSPORT] [host/p
 - `EXP-1` `explain_query` returns the planner's plan with costs in a form the agent can compare across calls.
 - `EXP-2` Queries with bind parameters (`$1`) can be explained. On Postgres 16 and later the server uses generic plans where they apply; otherwise it substitutes realistic values sampled from table statistics.
 - `EXP-3` Hypothetical indexes exist only for the duration of the call (`SAFE-11`).
-- `EXP-4` `analyze=true` executes the query. In restricted mode it is refused today; allowing it for read-only queries is an open request (#153).
+- `EXP-4` `analyze=true` executes the query. In restricted mode it is accepted only when the explained statement is a `SELECT` that passes the restricted-mode allowlist; it runs in the read-only transaction under the statement timeout (#153).
 
 ### Workload analysis
 
@@ -461,8 +462,8 @@ Every MCP client supports tools, and agents can call them without help from a hu
 **Results are plain text.**
 Text works in every client and needs no schema agreement. Cost: large results use many tokens, and a client that wants structured data has to parse it.
 
-**`EXPLAIN ANALYZE` is refused in restricted mode.**
-It executes the query, so allowing it safely means proving the query cannot write. Cost: no measured timings on the databases where they matter most. An open request (#153).
+**`EXPLAIN ANALYZE` is limited to `SELECT` in restricted mode.**
+It executes the query, so it is held to the same rules as running that `SELECT` directly: the allowlist of nodes and functions, no locking clause, no `SELECT INTO`, no data-modifying CTE, inside the read-only transaction and the statement timeout. Any other explained statement is refused. Cost: the query really runs, so a slow one consumes database time up to the timeout, exactly as the plain `SELECT` would (#153).
 
 **Health checks use fixed thresholds.**
 Fixed thresholds make results repeatable and need no configuration (`HLTH-1`). Cost: a threshold that suits one deployment is wrong for another, for example a connection limit that ignores the server's own setting.

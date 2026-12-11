@@ -6,6 +6,7 @@ import pytest
 from postgres_mcp.artifacts import ErrorResult
 from postgres_mcp.artifacts import ExplainPlanArtifact
 from postgres_mcp.explain import ExplainPlanTool
+from postgres_mcp.sql import SafeSqlDriver
 from postgres_mcp.sql import SqlDriver
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,31 @@ async def test_explain_analyze_with_real_db(local_sql_driver):
         assert "Execution Time" in plan_data
         assert "Actual Rows" in plan_data["Plan"]
         assert "Actual Total Time" in plan_data["Plan"]
+    finally:
+        await cleanup_test_tables(local_sql_driver)
+
+
+@pytest.mark.asyncio
+async def test_explain_analyze_in_restricted_mode_with_real_db(local_sql_driver):
+    """Restricted mode measures a SELECT with EXPLAIN ANALYZE and leaves the data untouched."""
+    await setup_test_tables(local_sql_driver)
+    try:
+        restricted_driver = SafeSqlDriver(sql_driver=local_sql_driver, timeout=30)
+        tool = ExplainPlanTool(sql_driver=restricted_driver)
+
+        result = await tool.explain_analyze("SELECT * FROM test_customers WHERE id = 1")
+
+        assert isinstance(result, ExplainPlanArtifact)
+        plan_data = json.loads(result.value)
+        assert "Execution Time" in plan_data
+        assert "Actual Rows" in plan_data["Plan"]
+
+        rows_before = await local_sql_driver.execute_query("SELECT count(*) AS total FROM test_customers")
+        with pytest.raises(ValueError, match="Error validating query"):
+            await restricted_driver.execute_query("EXPLAIN ANALYZE DELETE FROM test_customers")
+        rows_after = await local_sql_driver.execute_query("SELECT count(*) AS total FROM test_customers")
+        assert rows_before is not None and rows_after is not None
+        assert rows_after[0].cells["total"] == rows_before[0].cells["total"]
     finally:
         await cleanup_test_tables(local_sql_driver)
 
